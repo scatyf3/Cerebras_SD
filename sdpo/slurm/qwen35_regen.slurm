@@ -18,6 +18,7 @@
 # The Qwen3.5 template puts "<think>\n" in the generation prompt, so replies start inside the think
 # block; the template renders such a reply the same as one that starts with "<think>\n".
 #
+# Protocol card and deviations (D1: Alpaca keep rate 37% vs 84%): docs/qwen35_pair_protocol.md
 # STEP=smoke  1 GPU: every generator on a few prompts -> $OUT/smoke
 # STEP=alpaca array 0-3: one Alpaca shard per task
 # STEP=bench  1 GPU: gsm8k, humaneval, math500, mbpp, mt_bench (resumable)
