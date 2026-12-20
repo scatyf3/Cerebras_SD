@@ -93,12 +93,21 @@ for path in sys.argv[1:]:
 PY
 }
 
+# gen_alpaca_regen.py has no __main__ guard. Under Qwen3.5 CUDA is up before LLM(),
+# vLLM switches to spawn, and the child re-runs the script as __main__ (smoke 27238206).
+# Run it under a non-__main__ name from `python -c`, so the child has no main file to
+# re-run. The script itself is unchanged from upstream/5test.
+alpaca_gen() {
+  run python -u -c 'import runpy, sys; p = sys.argv[1]; sys.argv = sys.argv[1:]; runpy.run_path(p, run_name="alpaca_regen")' \
+    sdpo/scripts/tree_eal/gen_alpaca_regen.py "$@"
+}
+
 case $STEP in
   smoke)
     S=$OUT/smoke; mkdir -p "$S/prompts"
     head -8 "$P/math500_prompts.jsonl" > "$S/prompts/math500_prompts.jsonl"
     head -8 "$P/mbpp_prompts.jsonl" > "$S/prompts/mbpp_prompts.jsonl"
-    run python -u sdpo/scripts/tree_eal/gen_alpaca_regen.py --model "$MODEL" --shard 0 --num_shards 4 \
+    alpaca_gen --model "$MODEL" --shard 0 --num_shards 4 \
       --limit "${SMOKE_ALPACA:-256}" --out "$S/alpaca_shard_0.jsonl"
     bench "$S" 16 8 "$S/prompts" 2
     stats "$S"/*.jsonl
@@ -106,7 +115,7 @@ case $STEP in
   alpaca)
     SHARD=${SLURM_ARRAY_TASK_ID:?array task id}
     mkdir -p "$OUT/alpaca_regen"
-    run python -u sdpo/scripts/tree_eal/gen_alpaca_regen.py --model "$MODEL" --shard "$SHARD" --num_shards 4 \
+    alpaca_gen --model "$MODEL" --shard "$SHARD" --num_shards 4 \
       --out "$OUT/alpaca_regen/shard_$SHARD.jsonl"
     stats "$OUT/alpaca_regen/shard_$SHARD.jsonl"
     ;;
