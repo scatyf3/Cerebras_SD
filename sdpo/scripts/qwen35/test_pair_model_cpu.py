@@ -55,7 +55,7 @@ def brute_tree(lm, prefix, top_k):
     lp = F.log_softmax(full_logits(lm, prefix)[-1].float(), -1)
     sc, tok = lp.topk(top_k[0])
     level = [([t], s) for t, s in zip(tok.tolist(), sc.tolist())]
-    nodes = [t for t, _ in level]
+    nodes = [p[-1] for p, _ in level]
     for k in top_k[1:]:
         nxt = []
         for path, s in level:
