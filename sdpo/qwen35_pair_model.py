@@ -76,7 +76,9 @@ class Q35LM(nn.Module):
         return self.hf.model(input_ids=input_ids, use_cache=False).last_hidden_state
 
     def logits(self, h):
-        return self.hf.lm_head(h)
+        # fp32, as lls's main_small_lm.py (SmallLMDraftModel: model(...).logits.float()):
+        # the training losses then match its pure_kl anchor numerically, not only in form
+        return self.hf.lm_head(h).float()
 
     def restore_fp32_gates(self):
         """No-op: HF Qwen3.5 keeps no fp32 modules (A_log etc. load in the model dtype),
