@@ -1,0 +1,42 @@
+{
+  "bf16": {
+    "enabled": true
+  },
+  "optimizer": {
+    "type": "AdamW",
+    "params": {
+      "lr": 0,
+      "weight_decay": 0.01,
+      "adam_w_mode": true,
+      "betas": [
+        0.9,
+        0.95
+      ],
+      "torch_adam": true
+    }
+  },
+  "scheduler": {
+    "type": "WarmupDecayLR",
+    "params": {
+      "warmup_min_lr": 0,
+      "warmup_max_lr": 1e-06,
+      "warmup_num_steps": 20,
+      "total_num_steps": 200
+    }
+  },
+  "zero_optimization": {
+    "stage": 2,
+    "allgather_partitions": true,
+    "allgather_bucket_size": 200000000.0,
+    "overlap_comm": true,
+    "reduce_scatter": true,
+    "reduce_bucket_size": 200000000.0,
+    "contiguous_gradients": true
+  },
+  "train_micro_batch_size_per_gpu": 1,
+  "gradient_accumulation_steps": 8,
+  "gradient_clipping": 1.0,
+  "steps_per_print": 50,
+  "wall_clock_breakdown": false,
+  "_comment": "GLA pair (gla-2.7B target + gla-340M draft), 1 GPU, main_gdn_eagle.py: micro 1 x accum 8 = effective batch 8, as the Qwen3-0.6B+8B runs (ds_zero2_a100_1gpu.json); LR and schedule come from --lr / --warmup_rule qwen"
+}

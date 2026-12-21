@@ -332,6 +332,19 @@ class GdnEagleModel(nn.Module):
         hid = torch.cat(hs, 0)
         return cat_state, hid, d.logits(hid)
 
+    @torch.no_grad()
+    def gto_trees(self, d, input_ids, aux, groups, group_len, top_k):
+        """GTO's top-k trees at the group_len rows of every group (b, i), in group
+        order: nodes [N, n_nodes], leaf path scores [N, P]. One group at a time;
+        GlaPairModel overrides this with a batched, CUDA-graphed version."""
+        nodes, scs = [], []
+        for b, i in groups:
+            st, hd, lg = self.draft_contexts(d, input_ids, aux, b, list(range(i, i + group_len)))
+            n_, s_ = self.expand_topk_tree(d, st, hd, lg, top_k)
+            nodes.append(n_)
+            scs.append(s_)
+        return torch.cat(nodes, 0), torch.cat(scs, 0)
+
     def _gto_loss(self, input_ids, aux, dz, tgt, lm, path_topk, gamma, n_groups=2,
                   group_len=4, eps=0.2):
         """GTO on the teacher-forced sequence (SmallLMTreeV2Model._gto_loss with
@@ -381,14 +394,7 @@ class GdnEagleModel(nn.Module):
             dz_ref = self.aligned(self.ref_draft, self.draft_tf(input_ids, aux, self.ref_draft))
             res = {}
             for tag, d in (("cur", self.draft_model), ("ref", self.ref_draft)):
-                nodes, scs = [], []
-                for b, i in groups:
-                    st, hd, lg = self.draft_contexts(d, input_ids, aux, b,
-                                                     list(range(i, i + group_len)))
-                    n_, s_ = self.expand_topk_tree(d, st, hd, lg, top_k)
-                    nodes.append(n_)
-                    scs.append(s_)
-                nodes, sc = torch.cat(nodes, 0), torch.cat(scs, 0)
+                nodes, sc = self.gto_trees(d, input_ids, aux, groups, group_len, top_k)
                 chosen = self.paths[sc.topk(k_paths, dim=-1).indices]           # [N, k, gamma]
                 path_tok = nodes.gather(1, chosen.reshape(nodes.size(0), -1)).view(-1, k_paths, gamma)
                 match = (path_tok == gold.unsqueeze(1)) & valid.unsqueeze(1)

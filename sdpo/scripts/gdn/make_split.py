@@ -19,6 +19,7 @@ ap.add_argument("--eval-data", default="/scratch/yf3005/tmp/gdn/eval_data")
 ap.add_argument("--bench-src", default="/scratch/yf3005/Cerebras_SD_llama/data")
 ap.add_argument("--min-answer-chars", type=int, default=16)
 ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--sg-name", default="sharegpt_gdn_val80", help="eval dir name of the val80 bench")
 args = ap.parse_args()
 
 rows, seen, stats = [], set(), {"dup": 0, "short": 0}
@@ -56,7 +57,7 @@ for b in ("mt_bench", "gsm8k", "humaneval", "math500", "mbpp"):
     dst = os.path.join(args.eval_data, b)
     if not os.path.exists(dst):
         os.symlink(os.path.join(args.bench_src, b), dst)
-sg = os.path.join(args.eval_data, "sharegpt_gdn_val80")
+sg = os.path.join(args.eval_data, args.sg_name)
 os.makedirs(sg, exist_ok=True)
 with open(os.path.join(sg, "question.jsonl"), "w") as f:
     for i, r in enumerate(splits["val80"]):

@@ -87,6 +87,9 @@ parser.add_argument('--eal_weight', type=float, default=0.5,
                          '(L = cumprod(β_v4) + λ_eal · cumprod(β_eal)).')
 parser.add_argument('--gamma', type=int, default=7)
 parser.add_argument('--max_len', type=int, default=2048)
+parser.add_argument('--plain_prompt', action='store_true',
+                    help='Base-model data without a chat template: "User: q\\nAssistant: a" '
+                         '(sdpo/data_gdn.py, first turn only). Default on for GLA targets.')
 parser.add_argument('--max_train_samples', type=int, default=None)
 parser.add_argument('--num_epochs', type=int, default=3)
 parser.add_argument('--baseline', type=str, default=None, choices=['eagle_only', 'ce_only'],
@@ -398,12 +401,22 @@ torch.cuda.manual_seed_all(args.seed)
 random.seed(args.seed)
 np.random.seed(args.seed)
 
-tokenizer = AutoTokenizer.from_pretrained(args.basepath, trust_remote_code=True)
-traindataset = build_dataset(tokenizer, args.trainpath, args.max_len,
-                             max_samples=args.max_train_samples,
-                             gamma=args.gamma, seed=args.seed)
-testdataset = build_dataset(tokenizer, args.testpath, args.max_len,
-                            gamma=args.gamma)
+from gla_lm import is_gla, resolve_path as _resolve_path
+_target_is_gla = is_gla(args.basepath)
+tokenizer = AutoTokenizer.from_pretrained(
+    _resolve_path(args.basepath) if _target_is_gla else args.basepath, trust_remote_code=True)
+if args.plain_prompt or _target_is_gla:
+    from data_gdn import build_dataset_gdn
+    traindataset = build_dataset_gdn(tokenizer, args.trainpath, args.max_len,
+                                     max_samples=args.max_train_samples,
+                                     gamma=args.gamma, seed=args.seed)
+    testdataset = build_dataset_gdn(tokenizer, args.testpath, args.max_len, gamma=args.gamma)
+else:
+    traindataset = build_dataset(tokenizer, args.trainpath, args.max_len,
+                                 max_samples=args.max_train_samples,
+                                 gamma=args.gamma, seed=args.seed)
+    testdataset = build_dataset(tokenizer, args.testpath, args.max_len,
+                                gamma=args.gamma)
 
 # LR schedule
 n_gpus = int(os.environ.get("WORLD_SIZE", torch.cuda.device_count()))
@@ -610,6 +623,18 @@ def _append_jsonl(path, row):
         f.flush()
 
 
+def _save_draft_config(ckpt_dir):
+    """config.json of the draft next to its weights (GLA: copied, transformers
+    has no 'gla' config class)."""
+    from gla_lm import is_gla, resolve_path as _rp
+    if is_gla(args.draftpath):
+        shutil.copy(os.path.join(_rp(args.draftpath), "config.json"),
+                    os.path.join(ckpt_dir, "config.json"))
+        return
+    from transformers import AutoConfig
+    AutoConfig.from_pretrained(args.draftpath).save_pretrained(ckpt_dir)
+
+
 def _submit_epoch_eval(epoch):
     """Queue an accept-length eval only when EVAL_SBATCH is set."""
     eval_sbatch = os.environ.get("EVAL_SBATCH", "")
@@ -693,8 +718,7 @@ for epoch in range(start_epoch, args.num_epochs):
             ckpt_dir = f"{args.savedir}/state_step{global_step}"
             model_engine.save_16bit_model(ckpt_dir, exclude_frozen_parameters=True)
             if global_rank == 0:
-                from transformers import AutoConfig
-                AutoConfig.from_pretrained(args.draftpath).save_pretrained(ckpt_dir)
+                _save_draft_config(ckpt_dir)
                 print(f"  [mid-epoch save] {ckpt_dir}  epoch={epoch} step={global_step}")
             deepspeed.comm.barrier()
 
@@ -827,9 +851,7 @@ for epoch in range(start_epoch, args.num_epochs):
         ckpt_dir = f"{args.savedir}/state_{epoch}"
         model_engine.save_16bit_model(ckpt_dir, exclude_frozen_parameters=True)
         if global_rank == 0:
-            from transformers import AutoConfig
-            draft_config = AutoConfig.from_pretrained(args.draftpath)
-            draft_config.save_pretrained(ckpt_dir)
+            _save_draft_config(ckpt_dir)
             print(f"  Saved checkpoint to {ckpt_dir}")
             eval_job = _submit_epoch_eval(epoch)
             if eval_job is not None:

@@ -61,6 +61,9 @@ def _load_lm(name: str, dtype=torch.float16):
     gather bug on the tied lm_head ↔ embed_tokens parameter — target
     logits saturate at ~1600 vs ~120 outside DS, mean_tau collapses to 0.)
     """
+    from gla_lm import GLALM, is_gla
+    if is_gla(name):   # fla-hub GLA: no transformers class (sdpo/gla_lm.py)
+        return GLALM.from_pretrained(name, dtype)
     cfg = AutoConfig.from_pretrained(name)
     arch = cfg.architectures[0] if cfg.architectures else ""
     if "Gemma4" in arch:

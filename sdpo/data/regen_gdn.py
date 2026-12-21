@@ -1,4 +1,4 @@
-"""Regenerate ShareGPT answers with a GDN base model (target self-distillation data).
+"""Regenerate ShareGPT answers with a GDN or GLA base model (target self-distillation data).
 
 For each conversation, the first human turn becomes "<s>User: {q}\\nAssistant:"
 and the target continues it with temperature sampling (T=0.7, top-p 0.9 by
@@ -12,7 +12,8 @@ Output: one JSON line per conversation,
 Appends to --output and skips ids already in it, so a requeued job resumes.
 --shard / --num-shards split the prompts across jobs (merge the shard files after).
 
-Decoding: GdnLM (sdpo/gdn_lm.py) with explicit recurrent state. Each prompt is
+Decoding: GdnLM (sdpo/gdn_lm.py) or, for model_type "gla", GLALM (sdpo/gla_lm.py),
+with explicit recurrent state. Each prompt is
 prefilled alone (recurrent state needs no padding), then all rows of a batch
 step together one token at a time.
 """
@@ -27,7 +28,9 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from data_gdn import PROMPT_TEMPLATE  # noqa: E402
-from gdn_lm import GdnLM, resolve_path, state_cat, state_index  # noqa: E402
+import gdn_lm  # noqa: E402
+import gla_lm  # noqa: E402
+from gdn_lm import resolve_path  # noqa: E402
 
 # The base model has no chat template; besides a new "User:" turn it often
 # starts another "Assistant:" turn that repeats the answer.
@@ -48,9 +51,9 @@ FILLER = {"continue", "please continue", "continue please", "go on", "keep going
 def load_prompts(path, min_chars=10):
     """(id, first human turn) pairs, deduplicated by text (first id kept); drops
     turns shorter than min_chars and continuation filler such as "continue"."""
-    with open(path) as f:
-        text = f.read().strip()
-    data = json.loads(text) if text.startswith("[") else [json.loads(l) for l in text.splitlines() if l.strip()]
+    with open(path) as f:   # jsonl: split on "\n" only; str.splitlines also cuts at
+        text = f.read().strip()  # U+2028, U+0085, \x1c.. inside JSON strings
+    data = json.loads(text) if text.startswith("[") else [json.loads(l) for l in text.split("\n") if l.strip()]
     out, seen = [], set()
     for i, conv in enumerate(data):
         turns = conv.get("conversations") or []
@@ -77,6 +80,8 @@ def sample_top_p(logits, T, top_p, gen):
 @torch.inference_mode()
 def generate_batch(model, tok, prompts, args, gen):
     dev = model.lm_head.weight.device
+    lib = gla_lm if isinstance(model, gla_lm.GLALM) else gdn_lm
+    state_cat, state_index = lib.state_cat, lib.state_index
     states, last = [], []
     for ids in prompts:
         out = model(torch.tensor([ids], device=dev), want_state=True)
@@ -142,7 +147,8 @@ def main():
     from transformers import AutoTokenizer
     path = resolve_path(args.model)
     tok = AutoTokenizer.from_pretrained(path)
-    model = GdnLM.from_pretrained(path, torch.bfloat16).cuda().eval()
+    cls = gla_lm.GLALM if gla_lm.is_gla(path) else gdn_lm.GdnLM
+    model = cls.from_pretrained(path, torch.bfloat16).cuda().eval()
     model.restore_fp32_gates()
 
     prompts = load_prompts(args.data, args.min_prompt_chars)

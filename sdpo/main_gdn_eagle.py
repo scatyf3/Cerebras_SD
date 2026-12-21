@@ -12,6 +12,10 @@ step, teacher forced. Conventions follow main_small_lm_tree_v2.py:
   deepspeed sdpo/main_gdn_eagle.py --deepspeed_config sdpo/scripts/tree_eal/ds_zero2_a100_1gpu.json \
       --basepath $TARGET --draftpath scratch --trainpath train.jsonl --testpath val80.jsonl \
       --savedir $RUN --mode tf_kl --lr 1e-4 --num_epochs 2
+
+A GLA target (config model_type "gla") trains the GLA pair instead
+(sdpo/gla_pair_model.GlaPairModel: standalone GLA draft LM from --draftpath, same
+modes and losses; hf_epoch_N holds the draft's config.json + model.safetensors).
 """
 
 import argparse
@@ -32,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from data_gdn import DataCollator, build_dataset_gdn  # noqa: E402
 from gdn_eagle_model import GdnEagleModel  # noqa: E402
 from gdn_lm import resolve_path  # noqa: E402
+from gla_lm import is_gla  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--basepath", required=True)
@@ -54,6 +59,12 @@ p.add_argument("--max_len", type=int, default=2048)
 p.add_argument("--max_train_samples", type=int, default=None)
 p.add_argument("--num_epochs", type=int, default=2)
 p.add_argument("--lr", type=float, default=None)
+p.add_argument("--warmup_rule", choices=["tenth", "qwen", "large_four"], default="tenth",
+               help="tenth: warmup = 10%% of the steps. large_four: the Qwen3-0.6B+8B large run "
+                    "(upstream/5test sdpo/scripts/tree_eal/run_large_four.sh; its ds_train.json has warmup 20, "
+                    "total 15842): warmup = min(20, max(2, steps // 10)), total = steps + 5. "
+                    "qwen (superseded): run_newmix_kl_chain_tree.sh, warmup = min(200, max(50, steps // 20)), "
+                    "total = steps + 10")
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--save_every_steps", type=int, default=1000)
 p.add_argument("--local_rank", type=int, default=-1)
@@ -76,23 +87,38 @@ grad_accum = ds_config["gradient_accumulation_steps"]
 effective_bs = micro_bs * grad_accum * n_gpus
 steps_per_epoch = math.ceil(len(train_ds) / effective_bs)
 total_steps = steps_per_epoch * args.num_epochs
-ds_config["scheduler"]["params"]["total_num_steps"] = max(1, total_steps)
-ds_config["scheduler"]["params"]["warmup_num_steps"] = max(1, total_steps // 10)
+if args.warmup_rule == "large_four":
+    ds_config["scheduler"]["params"]["total_num_steps"] = total_steps + 5
+    ds_config["scheduler"]["params"]["warmup_num_steps"] = min(20, max(2, total_steps // 10))
+elif args.warmup_rule == "qwen":
+    ds_config["scheduler"]["params"]["total_num_steps"] = total_steps + 10
+    ds_config["scheduler"]["params"]["warmup_num_steps"] = min(200, max(50, total_steps // 20))
+else:
+    ds_config["scheduler"]["params"]["total_num_steps"] = max(1, total_steps)
+    ds_config["scheduler"]["params"]["warmup_num_steps"] = max(1, total_steps // 10)
 if args.lr is not None:
     ds_config["scheduler"]["params"]["warmup_max_lr"] = args.lr
 iters_per_epoch = math.ceil(math.ceil(len(train_ds) / n_gpus) / micro_bs)
 save_every = math.ceil(args.save_every_steps / grad_accum) * grad_accum if args.save_every_steps > 0 else 0
 print(f"[GDN-EAGLE] mode={args.mode} train={len(train_ds)} test={len(test_ds)} gpus={n_gpus} "
       f"micro_bs={micro_bs} eff_bs={effective_bs} steps/epoch={steps_per_epoch} "
-      f"lr={ds_config['scheduler']['params']['warmup_max_lr']}", flush=True)
+      f"lr={ds_config['scheduler']['params']['warmup_max_lr']} "
+      f"warmup={ds_config['scheduler']['params']['warmup_num_steps']}/"
+      f"{ds_config['scheduler']['params']['total_num_steps']}", flush=True)
 
 dtype = torch.bfloat16 if ds_config.get("bf16", {}).get("enabled") else torch.float16
 top_k = [int(x) for x in args.top_k_per_depth.split(",") if x.strip()]
-model = GdnEagleModel(base, args.draftpath,
-                      aux_layers=[int(x) for x in args.aux_layers.split(",") if x.strip()] or None,
-                      dtype=dtype, gamma=args.gamma, top_k_per_depth=top_k)
+if is_gla(base):
+    from gla_pair_model import GlaPairModel
+    model = GlaPairModel(base, resolve_path(args.draftpath), dtype=dtype, gamma=args.gamma,
+                         top_k_per_depth=top_k)
+else:
+    model = GdnEagleModel(base, args.draftpath,
+                          aux_layers=[int(x) for x in args.aux_layers.split(",") if x.strip()] or None,
+                          dtype=dtype, gamma=args.gamma, top_k_per_depth=top_k)
 if args.mode == "gto":
-    model.init_ref_draft(args.gto_ref or args.draftpath, dtype)
+    ref = args.gto_ref or args.draftpath
+    model.init_ref_draft(resolve_path(ref) if is_gla(base) else ref, dtype)
 print(f"[GDN-EAGLE] aux_layers={model.aux_layers} draft params="
       f"{sum(q.numel() for q in model.draft_model.parameters()) / 1e6:.1f}M", flush=True)
 trainable = [q for q in model.draft_model.parameters() if q.requires_grad]
