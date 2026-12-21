@@ -6,6 +6,8 @@
 #   sbatch --export=ALL,TEMP=1.0,GPU_CHECK=1 sdpo/slurm/qwen35_eval.slurm
 #   sbatch --export=ALL,TEMP=0 sdpo/slurm/qwen35_eval.slurm
 # Leshu 5test protocol: --export=ALL,TEMP=1.0,THINKING=1,NUM_SAMPLES=40
+# Per-epoch hook of qwen35_train.slurm (main_gdn_eagle.py EVAL_SBATCH): CKPT=<hf_epoch_N> NAME=<run>_e<N>
+# take precedence over DRAFT / TAG (the trainer's own DRAFT / TAG are in the exported env).
 # L40S only: the H200 / A100 GPU-util auto-cancel would hit this Python-heavy decode loop.
 #SBATCH --job-name=q35_eval
 #SBATCH --account=torch_pr_111_tandon_advanced
@@ -24,9 +26,9 @@ cd "$REPO"
 SAVEROOT=/scratch/yf3005/sdpo_qwen35
 source sdpo/slurm/gdn_common.sh
 TARGET=${TARGET:-Qwen/Qwen3.5-9B}
-DRAFT=${DRAFT:-Qwen/Qwen3.5-0.8B}
+DRAFT=${CKPT:-${DRAFT:-Qwen/Qwen3.5-0.8B}}
 TEMP=${TEMP:?set TEMP (1.0 or 0)}
-TAG=${TAG:-zeroshot_0.8b_9b_t${TEMP}}
+TAG=${NAME:-${TAG:-zeroshot_0.8b_9b_t${TEMP}}}
 OUT=${OUT:-$SAVEROOT/eval}
 N=${NUM_SAMPLES:-80}
 BENCH=${EVAL_BENCH:-sharegpt_gdn_val80,mt_bench,gsm8k,humaneval,math500,mbpp}
@@ -34,7 +36,7 @@ mkdir -p "$OUT"
 fail=0
 THINK_ARG=""
 [ "${THINKING:-0}" = "1" ] && THINK_ARG="--thinking"
-echo "[q35] git $(git log -1 --oneline) TEMP=$TEMP TAG=$TAG N=$N THINKING=${THINKING:-0}"
+echo "[q35] git $(git log -1 --oneline) TEMP=$TEMP TAG=$TAG N=$N THINKING=${THINKING:-0} DRAFT=$DRAFT"
 
 if [ "${GPU_CHECK:-0}" = "1" ]; then
   python -u sdpo/scripts/qwen35/gpu_check.py --base-model-path "$TARGET" --draft-model-path "$DRAFT" \

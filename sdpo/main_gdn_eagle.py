@@ -16,6 +16,12 @@ step, teacher forced. Conventions follow main_small_lm_tree_v2.py:
 A GLA target (config model_type "gla") trains the GLA pair instead
 (sdpo/gla_pair_model.GlaPairModel: standalone GLA draft LM from --draftpath, same
 modes and losses; hf_epoch_N holds the draft's config.json + model.safetensors).
+
+A Qwen3.5 target (config model_type "qwen3_5*") trains the Qwen3.5 pair
+(sdpo/qwen35_pair_model.Qwen35PairModel: standalone Qwen3.5 draft LM from --draftpath, same
+modes and losses). Its data goes through the chat template with thinking on, the
+same tokenization and loss mask as lls's main_small_lm.py (sdpo/data_pipeline.build_dataset);
+hf_epoch_N is the draft's HF save_pretrained dir (load with qwen35_pair.load_qwen35).
 """
 
 import argparse
@@ -37,6 +43,7 @@ from data_gdn import DataCollator, build_dataset_gdn  # noqa: E402
 from gdn_eagle_model import GdnEagleModel  # noqa: E402
 from gdn_lm import resolve_path  # noqa: E402
 from gla_lm import is_gla  # noqa: E402
+from qwen35_pair_model import is_qwen35  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--basepath", required=True)
@@ -77,9 +84,18 @@ torch.manual_seed(args.seed)
 
 base = resolve_path(args.basepath)
 tokenizer = AutoTokenizer.from_pretrained(base)
-train_ds = build_dataset_gdn(tokenizer, args.trainpath, args.max_len,
-                             max_samples=args.max_train_samples, gamma=args.gamma)
-test_ds = build_dataset_gdn(tokenizer, args.testpath, args.max_len, gamma=args.gamma)
+QWEN35 = is_qwen35(base)
+if QWEN35:
+    # lls's main_small_lm.py tokenization (chat template, thinking on, rows over max_len
+    # dropped unless --max_train_samples, shuffle seed 42)
+    from data_pipeline import build_dataset as build_dataset_chat
+    train_ds = build_dataset_chat(tokenizer, args.trainpath, args.max_len,
+                                  max_samples=args.max_train_samples, gamma=args.gamma)
+    test_ds = build_dataset_chat(tokenizer, args.testpath, args.max_len, gamma=args.gamma)
+else:
+    train_ds = build_dataset_gdn(tokenizer, args.trainpath, args.max_len,
+                                 max_samples=args.max_train_samples, gamma=args.gamma)
+    test_ds = build_dataset_gdn(tokenizer, args.testpath, args.max_len, gamma=args.gamma)
 
 n_gpus = int(os.environ.get("WORLD_SIZE", torch.cuda.device_count()))
 micro_bs = ds_config["train_micro_batch_size_per_gpu"]
@@ -108,7 +124,11 @@ print(f"[GDN-EAGLE] mode={args.mode} train={len(train_ds)} test={len(test_ds)} g
 
 dtype = torch.bfloat16 if ds_config.get("bf16", {}).get("enabled") else torch.float16
 top_k = [int(x) for x in args.top_k_per_depth.split(",") if x.strip()]
-if is_gla(base):
+if QWEN35:
+    from qwen35_pair_model import Qwen35PairModel
+    model = Qwen35PairModel(base, resolve_path(args.draftpath), dtype=dtype, gamma=args.gamma,
+                            top_k_per_depth=top_k)
+elif is_gla(base):
     from gla_pair_model import GlaPairModel
     model = GlaPairModel(base, resolve_path(args.draftpath), dtype=dtype, gamma=args.gamma,
                          top_k_per_depth=top_k)
@@ -118,7 +138,7 @@ else:
                           dtype=dtype, gamma=args.gamma, top_k_per_depth=top_k)
 if args.mode == "gto":
     ref = args.gto_ref or args.draftpath
-    model.init_ref_draft(resolve_path(ref) if is_gla(base) else ref, dtype)
+    model.init_ref_draft(resolve_path(ref) if (QWEN35 or is_gla(base)) else ref, dtype)
 print(f"[GDN-EAGLE] aux_layers={model.aux_layers} draft params="
       f"{sum(q.numel() for q in model.draft_model.parameters()) / 1e6:.1f}M", flush=True)
 trainable = [q for q in model.draft_model.parameters() if q.requires_grad]
