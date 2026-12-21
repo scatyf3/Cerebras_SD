@@ -124,7 +124,7 @@ def main():
               torch.isfinite(loss).item() and g_d > 0 and not g_t and not g_r,
               f"(loss {loss.item():.4f}, |g_draft| {g_d:.3e} {extra})")
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d.save_pretrained(tmp)
         back = load_qwen35(tmp, torch.float32)
         with torch.no_grad():
